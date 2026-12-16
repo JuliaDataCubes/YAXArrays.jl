@@ -8,7 +8,7 @@ using Distributed: myid
 using Dates: TimeType, Date
 using IntervalSets: Interval, (..)
 using Base.Iterators: take, drop
-using ..YAXArrays: workdir, YAXDefaults, findAxis, getAxis
+using ..YAXArrays: workdir, YAXDefaults, findAxis, getAxis, match_axis_name, ByName
 using YAXArrayBase: YAXArrayBase, iscompressed, dimnames, iscontdimval
 import YAXArrayBase: getattributes, iscontdim, dimnames, dimvals, getdata
 using DiskArrayTools: CFDiskArray
@@ -377,6 +377,17 @@ sorted(x, y) = x < y ? (x, y) : (y, x)
 
 
 function Base.getindex(a::YAXArray, args::DD.Dimension...; kwargs...)
+    # fast path: resolve the keyword names to dimension names at compile time (see
+    # `_resolve_kwdims`) and hand them straight to `view`; the dynamic path below is for
+    # registered subset extensions and for keywords the compile-time rule cannot settle
+    if isempty(YAXDefaults.subsetextensions)
+        # (keyword names from the NamedTuple type: `Val(keys(kwargs))` is not constant-folded
+        # on Julia 1.10, which makes every call ~10x slower)
+        names = _resolve_kwdims(typeof(values(kwargs)), Val(DD.name(DD.dims(a))))
+        if names !== nothing
+            return view(a, args...; NamedTuple{names}(Tuple(values(kwargs)))...)
+        end
+    end
     kwargsdict = Dict{Any,Any}(kwargs...)
     for ext in YAXDefaults.subsetextensions
         ext(kwargsdict)
@@ -391,6 +402,27 @@ function Base.getindex(a::YAXArray, args::DD.Dimension...; kwargs...)
         end
     end
     view(a, args...; d2...)
+end
+
+"""
+    _resolve_kwdims(::Type{<:NamedTuple}, ::Val{dimnames})
+
+Map the keyword names of a `getindex` call (the field names of the keywords' `NamedTuple`
+type) to dimension names with the rule `findAxis` uses (`match_axis_name`:
+case-insensitive prefix, `time` for `Ti`). Both sets of names are constant at a call site,
+so this runs at compile time and the result is a constant. Returns `nothing`, and the
+caller takes the dynamic path, when a keyword matches no dimension (passed through to
+`view`) or several (the "multiple possible axis matches" error), or when two keywords
+resolve to the same dimension (the dynamic path keeps one of them).
+"""
+@generated function _resolve_kwdims(::Type{NT}, ::Val{D}) where {NT<:NamedTuple,D}
+    D isa Tuple{Vararg{Symbol}} || return :nothing
+    resolved = map(fieldnames(NT)) do k
+        m = findall(d -> match_axis_name(ByName(String(k)), d), D)
+        length(m) == 1 ? D[m[1]] : nothing
+    end
+    (any(isnothing, resolved) || !allunique(resolved)) && return :nothing
+    return QuoteNode(resolved)
 end
 
 Base.read(d::YAXArray) = getindex_all(d)
