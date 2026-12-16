@@ -37,4 +37,4 @@ Zarr = "0a941bbe-ad1d-11e8-39d9-ab76183a1d99"
 YAXArrays = {path = ".."}
 
 [compat]
-DocumenterVitepress = "0.2"
+DocumenterVitepress = "0.3.10"
